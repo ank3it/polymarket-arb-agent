@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Polymarket Arbitrage — Findings</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f7f7f8;color:#1c1c1e}
+.wrap{max-width:1060px;margin:0 auto;padding:24px}
+h1{font-size:21px;font-weight:600;margin:0 0 4px}
+.sub{color:#6b7280;font-size:13px;margin-bottom:18px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}
+.card{background:#fff;border:1px solid #e6e6e9;border-radius:10px;padding:14px}
+.card .k{font-size:12px;color:#6b7280}.card .v{font-size:22px;font-weight:600;margin-top:4px}
+.section{background:#fff;border:1px solid #e6e6e9;border-radius:10px;padding:16px;margin-bottom:18px}
+.section h2{font-size:14px;margin:0 0 12px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;vertical-align:top}
+th{color:#6b7280;font-weight:600;cursor:pointer;white-space:nowrap}th:hover{color:#111}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.b-complete_set{background:#e0f2fe;color:#075985}.b-negative_risk{background:#dcfce7;color:#166534}
+.b-resolution_lag{background:#fef3c7;color:#92400e}.b-logical_relationship{background:#ede9fe;color:#5b21b6}
+.bars .row{display:flex;align-items:center;gap:10px;margin:6px 0;font-size:13px}
+.bars .name{width:160px}.bars .track{flex:1;background:#f0f0f2;border-radius:6px;height:18px;overflow:hidden}
+.bars .fill{height:100%;background:#3b82f6;border-radius:6px}.bars .val{width:92px;text-align:right;color:#374151}
+.muted{color:#9ca3af}.warn{color:#92400e}.err{color:#b91c1c}
+.note{font-size:12px;color:#6b7280;max-width:360px}
+.foot{font-size:12px;color:#9ca3af;margin-top:8px}
+button.r{float:right;font-size:12px;border:1px solid #d1d5db;background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <button class="r" onclick="load()">Reload</button>
+  <h1>Polymarket Arbitrage — Findings</h1>
+  <div class="sub" id="sub">Loading…</div>
+  <div id="content" style="display:none">
+    <div class="cards" id="cards"></div>
+    <div class="section"><h2>Expected net profit over time</h2><div id="spark"></div></div>
+    <div class="section"><h2>Capital proposed, by strategy</h2><div class="bars" id="bars"></div></div>
+    <div class="section"><h2>Proposed tickets <span class="muted" style="font-weight:400">(click a header to sort)</span></h2><div id="tablewrap"></div></div>
+    <div class="foot">Source of truth: Claude memory store (versioned per run). Paper-first · human-approved — the agent proposes; you approve and place. Not financial advice.</div>
+  </div>
+  <div id="status" class="sub"></div>
+</div>
+<script>
+const pct=x=> x==null?'—':(x*100).toFixed(1)+'%';
+const money=x=> '$'+(Number(x)||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+let ROWS=[], sortKey='net_edge', sortDir=-1;
+
+async function load(){
+  const st=document.getElementById('status'); st.textContent='Refreshing…';
+  try{
+    const [d,h]=await Promise.all([
+      fetch('/api/findings').then(r=>r.json()),
+      fetch('/api/history').then(r=>r.json()).catch(()=>[])
+    ]);
+    render(d,h); st.textContent='';
+  }catch(e){ st.innerHTML='<span class="err">Failed to load: '+((e&&e.message)||e)+'</span>'; }
+}
+
+function render(d,h){
+  document.getElementById('content').style.display='block';
+  document.getElementById('sub').textContent='Last run '+(d.updated_at?new Date(d.updated_at).toLocaleString():'—');
+  const blended=d.total_capital? d.total_expected_profit/d.total_capital : 0;
+  const cards=[['Opportunities',d.count||0],['Capital proposed',money(d.total_capital)],['Expected net profit',money(d.total_expected_profit)],['Blended net edge',pct(blended)]];
+  document.getElementById('cards').innerHTML=cards.map(c=>'<div class="card"><div class="k">'+c[0]+'</div><div class="v">'+c[1]+'</div></div>').join('');
+  document.getElementById('spark').innerHTML=sparkline(h||[]);
+  ROWS=d.tickets||[];
+  const by={}; ROWS.forEach(t=> by[t.strategy]=(by[t.strategy]||0)+(t.size_usd||0));
+  const max=Math.max(1,...Object.values(by));
+  document.getElementById('bars').innerHTML=Object.entries(by).sort((a,b)=>b[1]-a[1])
+    .map(([k,v])=>'<div class="row"><div class="name"><span class="badge b-'+k+'">'+k+'</span></div><div class="track"><div class="fill" style="width:'+(v/max*100).toFixed(1)+'%"></div></div><div class="val">'+money(v)+'</div></div>').join('')||'<span class="muted">none</span>';
+  drawTable();
+}
+
+function sparkline(h){
+  const pts=h.filter(x=>x.total_expected_profit!=null);
+  if(pts.length<2) return '<span class="muted">Not enough runs yet for a trend.</span>';
+  const W=900,H=70,p=6, ys=pts.map(x=>x.total_expected_profit), mn=Math.min(...ys), mx=Math.max(...ys);
+  const x=i=> p+i*(W-2*p)/(pts.length-1), y=v=> H-p-((v-mn)/((mx-mn)||1))*(H-2*p);
+  const d=pts.map((pt,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(pt.total_expected_profit).toFixed(1)).join(' ');
+  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="70" preserveAspectRatio="none"><path d="'+d+'" fill="none" stroke="#3b82f6" stroke-width="2"/></svg><div class="muted" style="font-size:11px">'+pts.length+' runs · '+money(mn)+' → '+money(mx)+'</div>';
+}
+
+function drawTable(){
+  const cols=[['strategy','Strategy'],['label','Market'],['size_usd','Size'],['net_edge','Net edge'],['annualized','Annualized'],['lockup_days','Lockup'],['confidence','Conf'],['net_profit','Exp profit'],['notes','Notes']];
+  const rows=[...ROWS].sort((a,b)=>{const x=a[sortKey],y=b[sortKey]; if(x==null)return 1; if(y==null)return -1; return (x>y?1:x<y?-1:0)*sortDir;});
+  const fmt=(k,v)=>{
+    if(k==='strategy')return '<span class="badge b-'+v+'">'+v+'</span>';
+    if(k==='size_usd'||k==='net_profit')return money(v);
+    if(k==='net_edge')return pct(v);
+    if(k==='annualized')return v==null?'<span class="muted">n/a</span>':(v*100).toFixed(0)+'%/yr';
+    if(k==='lockup_days')return v==null?'—':(v<0?'past end':v.toFixed(0)+'d');
+    if(k==='confidence')return pct(v);
+    if(k==='notes')return '<div class="note '+(String(v).includes('CONFIRM')?'warn':'')+'">'+(v||'')+'</div>';
+    return v;
+  };
+  const th=cols.map(c=>'<th onclick="sortBy(\''+c[0]+'\')">'+c[1]+(sortKey===c[0]?(sortDir<0?' ↓':' ↑'):'')+'</th>').join('');
+  const tr=rows.map(r=>'<tr>'+cols.map(c=>'<td>'+fmt(c[0],r[c[0]])+'</td>').join('')+'</tr>').join('');
+  document.getElementById('tablewrap').innerHTML='<table><thead><tr>'+th+'</tr></thead><tbody>'+(tr||'<tr><td colspan="9" class="muted">No tickets in the latest run.</td></tr>')+'</tbody></table>';
+}
+function sortBy(k){ if(sortKey===k)sortDir*=-1; else{sortKey=k;sortDir=-1;} drawTable(); }
+load(); setInterval(load, 5*60*1000);
+</script>
+</body>
+</html>
